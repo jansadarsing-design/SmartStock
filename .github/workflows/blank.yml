@@ -21,46 +21,68 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configure Android SDK (API 37.0)
+      - name: Set up Android SDK (API 37.0)
+        shell: bash
         run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_DIR"
+          SDK_DIR="$HOME/android-sdk"
+          mkdir -p "$SDK_DIR/cmdline-tools"
 
-          SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | sort -r | head -n 1 || true)"
-          if [ -z "$SDKMANAGER" ] && command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER="$(command -v sdkmanager)"
+          PREINSTALLED_TOOLS="/usr/local/lib/android/sdk/cmdline-tools/latest"
+          if [ -x "$PREINSTALLED_TOOLS/bin/sdkmanager" ]; then
+            echo "Copying pre-installed cmdline-tools to writable SDK directory..."
+            rm -rf "$SDK_DIR/cmdline-tools/latest"
+            cp -r "$PREINSTALLED_TOOLS" "$SDK_DIR/cmdline-tools/latest"
+          else
+            echo "Fetching latest Android command-line tools URL..."
+            TOOLS_URL="$(curl -fsSL https://developer.android.com/studio | grep -oE 'https://dl\.google\.com/android/repository/commandlinetools-linux-[0-9]+_latest\.zip' | head -n 1 || true)"
+            if [ -z "$TOOLS_URL" ]; then
+              TOOLS_URL="https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            fi
+            echo "Downloading $TOOLS_URL ..."
+            curl -fsSL "$TOOLS_URL" -o "$RUNNER_TEMP/cmdline-tools.zip"
+            rm -rf "$RUNNER_TEMP/cmdline-tools-extract" "$SDK_DIR/cmdline-tools/latest"
+            mkdir -p "$RUNNER_TEMP/cmdline-tools-extract" "$SDK_DIR/cmdline-tools/latest"
+            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools-extract"
+            mv "$RUNNER_TEMP/cmdline-tools-extract/cmdline-tools/"* "$SDK_DIR/cmdline-tools/latest/"
+            rm -rf "$RUNNER_TEMP/cmdline-tools.zip" "$RUNNER_TEMP/cmdline-tools-extract"
           fi
 
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Downloading Android command-line tools..."
-            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip" -o /tmp/cmdline-tools.zip
-            mkdir -p "$SDK_DIR/cmdline-tools/latest"
-            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
-            mv /tmp/cmdline-tools-extract/cmdline-tools/* "$SDK_DIR/cmdline-tools/latest/"
-            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
-            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          fi
-
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           chmod +x "$SDKMANAGER"
-          export ANDROID_HOME="$SDK_DIR"
-          export ANDROID_SDK_ROOT="$SDK_DIR"
+
+          # Pre-accept Android SDK licenses without hiding errors on install
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses || true
+
+          # Update cmdline-tools so API 37.0 metadata parses cleanly
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" "platform-tools" || true
+
+          # Install exact platform 37.0 and build-tools 37.0.0 (fallback to channel 1 / 36.0.0 if needed)
+          if ! "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-37.0"; then
+            if ! "$SDKMANAGER" --sdk_root="$SDK_DIR" --channel=1 --install "platforms;android-37.0"; then
+              if ! "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-37"; then
+                echo "Available Android 37 packages:"
+                "$SDKMANAGER" --sdk_root="$SDK_DIR" --list --include_obsolete | grep -i "37" || true
+                exit 1
+              fi
+            fi
+          fi
+
+          if [ -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -e "$SDK_DIR/platforms/android-37" ]; then
+            ln -s "$SDK_DIR/platforms/android-37.0" "$SDK_DIR/platforms/android-37"
+          fi
+
+          if ! "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "build-tools;37.0.0"; then
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --channel=1 --install "build-tools;37.0.0" || \
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "build-tools;36.0.0"
+          fi
 
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-
-          echo "Accepting Android SDK licenses..."
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
-          set -o pipefail
-
-          echo "Installing platform-tools, Android 37.0 platform, and build-tools 37.0.0..."
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platform-tools"
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37.0" || "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-37"
-          "$SDKMANAGER" --sdk_root="$SDK_DIR" "build-tools;37.0.0" || "$SDKMANAGER" --sdk_root="$SDK_DIR" "build-tools;36.0.0"
+          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
       - name: Restore or generate debug keystore
+        shell: bash
         run: |
           if [ -f "debug.keystore.base64" ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
