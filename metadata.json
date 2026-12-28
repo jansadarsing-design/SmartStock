@@ -1,0 +1,6 @@
+{
+  "name": "SmartStock",
+  "description": "Offline-first Stock In, inventory management, POS retail sales, customer and supplier ledgers, financial reports, manual sync, and encrypted backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
